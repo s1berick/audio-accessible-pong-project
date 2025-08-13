@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Audio-Accessible Pong</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+    }
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+      margin: 0;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      min-height: 100vh;
+      background: #0b0b0c;
+      color: #fafafa;
+    }
+    header, footer {
+      padding: 1rem clamp(1rem, 3vw, 2rem);
+    }
+    main {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1rem;
+      padding: 0 clamp(1rem, 3vw, 2rem) 2rem;
+    }
+    .controls {
+      display: grid;
+      gap: .5rem;
+      align-content: start;
+      max-width: 900px;
+    }
+    .controls button, .controls select, .controls input[type="range"] {
+      font: inherit;
+      padding: .6rem .8rem;
+      border-radius: .75rem;
+      border: 1px solid #3a3a40;
+      background: #16161a;
+      color: #fff;
+    }
+    .row { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }
+    .label { min-width: 7ch; }
+
+    /* Visual game canvas for sighted players (not required for play) */
+    #view {
+      margin: 0 auto;
+      max-width: 900px;
+      width: 100%;
+      aspect-ratio: 16/9;
+      background: radial-gradient(1200px 600px at 50% 50%, #101015, #0b0b0c 70%);
+      border: 1px solid #2a2a2f;
+      border-radius: 1rem;
+      position: relative;
+      overflow: hidden;
+    }
+    .paddle, .ball { position: absolute; background: #e6e6f0; }
+    .paddle { width: 14px; height: 15%; border-radius: 7px; }
+    .ball { width: 14px; height: 14px; border-radius: 50%; }
+    .midline { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: repeating-linear-gradient(#4a4a4f 0 12px, transparent 12px 24px); opacity: .5; }
+    .score { position: absolute; top: .5rem; left: 0; right: 0; display: flex; justify-content: space-between; padding: 0 1rem; font-weight: 700; color: #d5d5e0; }
+
+    details { max-width: 900px; }
+    summary { cursor: pointer; }
+    a { color: #8fd3ff; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Audio‑Accessible Pong</h1>
+    <p id="intro">Play Pong entirely by sound. Headphones recommended. Use <strong>Up/Down arrows</strong> or <strong>W/S</strong> to move. Press <strong>Space</strong> to pause/resume. The sound pans left/right with the ball; pitch increases as the ball rises; the volume grows as it approaches your paddle. Screen reader announcements call out serves, hits, and scores.</p>
+  </header>
+  <main>
+    <section aria-labelledby="controls-heading" class="controls" role="region">
+      <h2 id="controls-heading">Game controls</h2>
+      <div class="row" role="group" aria-label="Start and Pause">
+        <button id="startBtn">Start (Enter)</button>
+        <button id="pauseBtn">Pause/Resume (Space)</button>
+        <button id="serveBtn">Serve (Enter)</button>
+        <button id="stopBtn">Stop</button>
+      </div>
+      <div class="row" role="group" aria-label="Difficulty">
+        <span class="label">AI:</span>
+        <select id="difficulty" aria-label="AI difficulty">
+          <option value="easy">Easy</option>
+          <option value="normal" selected>Normal</option>
+          <option value="hard">Hard</option>
+        </select>
+      </div>
+      <div class="row" role="group" aria-label="Audio volume">
+        <span class="label">Volume:</span>
+        <input id="volume" type="range" min="0" max="1" step="0.01" value="0.8" aria-label="Master volume" />
+        <span id="volLabel" aria-hidden="true">80%</span>
+      </div>
+      <div class="row" role="group" aria-label="Training mode">
+        <label><input type="checkbox" id="training" /> Training mode (constant tick on your side)</label>
+      </div>
+      <p><strong>Goal:</strong> First to 7 points wins. You (left paddle) defend the left side.</p>
+    </section>
+
+    <!-- Visuals for sighted users; not required for blind play -->
+    <div id="view" aria-hidden="true">
+      <div class="score"><span id="lScore">0</span><span id="rScore">0</span></div>
+      <div class="midline"></div>
+      <div id="left" class="paddle" style="left: 2%; top: 42.5%;"></div>
+      <div id="right" class="paddle" style="right: 2%; top: 42.5%;"></div>
+      <div id="ball" class="ball" style="left: 50%; top: 50%;"></div>
+    </div>
+
+    <!-- Live region for screen reader announcements -->
+    <section aria-live="polite" aria-atomic="true" id="srLive" style="position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden;">
+      Ready.
+    </section>
+
+    <details>
+      <summary>How the audio cues work</summary>
+      <ul>
+        <li><strong>Stereo pan</strong>: left/right position of the ball in the field.</li>
+        <li><strong>Volume</strong>: louder as the ball approaches your (left) paddle.</li>
+        <li><strong>Pitch</strong>: higher pitch when the ball is higher on the field; lower when it’s lower.</li>
+        <li><strong>Blips</strong>: short percussive sounds on paddle or wall collisions.</li>
+        <li><strong>Ticks (optional)</strong>: steady metronome when the ball is on your half to help track timing.</li>
+        <li><strong>Voice</strong>: announces serves, hits, outs, and score.</li>
+      </ul>
+    </details>
+  </main>
+
+  <footer>
+    <small>Built for keyboard + screen reader. Headphones recommended for best spatial cues.</small>
+  </footer>
+
+<script>
+(() => {
+  // ----- Game state -----
+  const state = {
+    width: 900, height: 506, // logical playfield (scaled to container)
+    paddleH: 0.15,
+    paddleW: 14,
+    ball: { x: .5, y: .5, vx: 0.45, vy: 0.22, speed: 0.45 },
+    left: { y: 0.5 },
+    right: { y: 0.5 },
+    running: false,
+    serving: false,
+    lastTime: 0,
+    lScore: 0,
+    rScore: 0,
+    targetScore: 7,
+    ai: 'normal',
+  };
+
+  // ----- DOM refs -----
+  const view = document.getElementById('view');
+  const ballEl = document.getElementById('ball');
+  const leftEl = document.getElementById('left');
+  const rightEl = document.getElementById('right');
+  const lScoreEl = document.getElementById('lScore');
+  const rScoreEl = document.getElementById('rScore');
+  const srLive = document.getElementById('srLive');
+
+  const startBtn = document.getElementById('startBtn');
+  const pauseBtn = document.getElementById('pauseBtn');
+  const serveBtn = document.getElementById('serveBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  const difficultySel = document.getElementById('difficulty');
+  const volRange = document.getElementById('volume');
+  const volLabel = document.getElementById('volLabel');
+  const trainingChk = document.getElementById('training');
+
+  // ----- Audio setup -----
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AudioCtx();
+  let masterGain = ctx.createGain();
+  masterGain.gain.value = parseFloat(volRange.value);
+  masterGain.connect(ctx.destination);
+
+  // Continuous oscillator representing the ball's presence
+  const ballOsc = ctx.createOscillator();
+  ballOsc.type = 'sine';
+  const ballGain = ctx.createGain();
+  ballGain.gain.value = 0; // fade in when running
+  const ballPanner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+  if (ballPanner) {
+    ballOsc.connect(ballPanner);
+    ballPanner.connect(ballGain);
+  } else {
+    ballOsc.connect(ballGain);
+  }
+  ballGain.connect(masterGain);
+  ballOsc.start();
+
+  // Tick on player's half (optional training)
+  const tickOsc = ctx.createOscillator();
+  tickOsc.type = 'square';
+  const tickGain = ctx.createGain();
+  tickGain.gain.value = 0;
+  tickOsc.connect(tickGain);
+  tickGain.connect(masterGain);
+  tickOsc.frequency.value = 2; // Hz, but we will gate it with gain envelopes
+  // For gated ticks, we will trigger quick beeps with a separate function
+
+  // Collision blip
+  function blip(freq = 440, time = 0.04) {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.value = freq;
+    o.connect(g); g.connect(masterGain);
+    const now = ctx.currentTime;
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(0.25, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + time);
+    o.start(); o.stop(now + time);
+  }
+
+  // Metronome tick (short gated impulse)
+  function tick() {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'square';
+    o.frequency.value = 880;
+    o.connect(g); g.connect(masterGain);
+    const now = ctx.currentTime;
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+    o.start(); o.stop(now + 0.06);
+  }
+
+  // Speech helper
+  function say(text) {
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 1.05; u.pitch = 1.0; u.lang = navigator.language || 'en-US';
+      speechSynthesis.cancel(); // flush previous
+      speechSynthesis.speak(u);
+    } catch (e) {}
+    srLive.textContent = text;
+  }
+
+  // ----- Helpers -----
+  function clamp(v, min, max){ return Math.max(min, Math.min(max, v)); }
+  function resetBall(toLeft = false) {
+    state.ball.x = 0.5; state.ball.y = 0.5;
+    const angle = (Math.random() * 0.5 + 0.2) * (Math.random() < 0.5 ? 1 : -1);
+    const dir = toLeft ? -1 : 1;
+    const speed = 0.42 + Math.random() * 0.08;
+    state.ball.vx = dir * speed; state.ball.vy = angle * speed * 0.6;
+    state.serving = true;
+    say(`Serve ${dir < 0 ? 'left' : 'right'}. Press Enter to serve.`);
+  }
+
+  function updateVisuals() {
+    const rect = view.getBoundingClientRect();
+    const padHpx = rect.height * state.paddleH;
+    leftEl.style.top = ((state.left.y - state.paddleH/2) * rect.height) + 'px';
+    rightEl.style.top = ((state.right.y - state.paddleH/2) * rect.height) + 'px';
+    ballEl.style.left = (state.ball.x * rect.width - 7) + 'px';
+    ballEl.style.top = (state.ball.y * rect.height - 7) + 'px';
+    lScoreEl.textContent = state.lScore; rScoreEl.textContent = state.rScore;
+  }
+
+  function updateAudio() {
+    // Map ball position to audio: pan, pitch, and gain
+    const x = state.ball.x; // 0..1
+    const y = state.ball.y; // 0..1
+    const pan = Math.max(-1, Math.min(1, (x - 0.5) * 2));
+    const pitch = 220 + (y * 660); // 220..880 Hz
+    // Louder as ball nears left (player) side
+    const distLeft = x; // 0 near left
+    const g = clamp(1.1 - distLeft, 0.1, 1.0);
+
+    if (ballPanner) ballPanner.pan.setTargetAtTime(pan, ctx.currentTime, 0.02);
+    ballOsc.frequency.setTargetAtTime(pitch, ctx.currentTime, 0.02);
+    ballGain.gain.setTargetAtTime(state.running ? g * 0.25 : 0.0, ctx.currentTime, 0.05);
+  }
+
+  function aiFollow(dt) {
+    const aiSpeed = state.ai === 'easy' ? 0.55 : state.ai === 'hard' ? 1.25 : 0.95;
+    const target = state.ball.y;
+    const dy = target - state.right.y;
+    state.right.y += clamp(dy, -aiSpeed * dt, aiSpeed * dt);
+    state.right.y = clamp(state.right.y, state.paddleH/2, 1 - state.paddleH/2);
+  }
+
+  let keyState = { up:false, down:false, w:false, s:false };
+  function movePlayer(dt){
+    const speed = 1.5; // units per second (0..1 scale)
+    const dir = (keyState.up || keyState.w ? -1 : 0) + (keyState.down || keyState.s ? 1 : 0);
+    state.left.y += dir * speed * dt;
+    state.left.y = clamp(state.left.y, state.paddleH/2, 1 - state.paddleH/2);
+  }
+
+  // Simple physics
+  function step(dt){
+    if (!state.running || state.serving) return;
+    const b = state.ball;
+    b.x += b.vx * dt; b.y += b.vy * dt;
+
+    // Top/bottom bounce
+    if (b.y < 0.01) { b.y = 0.01; b.vy = Math.abs(b.vy); blip(520); }
+    if (b.y > 0.99) { b.y = 0.99; b.vy = -Math.abs(b.vy); blip(420); }
+
+    // Paddle collisions
+    // Left paddle area
+    if (b.x < 0.04) {
+      const py = state.left.y;
+      if (Math.abs(b.y - py) < state.paddleH/2) {
+        b.x = 0.04; b.vx = Math.abs(b.vx) * (1.03); // reflect and speed up slightly
+        const offset = (b.y - py) / (state.paddleH/2);
+        b.vy += 0.25 * offset * Math.abs(b.vx);
+        blip(300);
+        say('Paddle hit');
+      }
+    }
+    // Right paddle area
+    if (b.x > 0.96) {
+      const py = state.right.y;
+      if (Math.abs(b.y - py) < state.paddleH/2) {
+        b.x = 0.96; b.vx = -Math.abs(b.vx) * (1.03);
+        const offset = (b.y - py) / (state.paddleH/2);
+        b.vy += 0.25 * offset * Math.abs(b.vx);
+        blip(700);
+      }
+    }
+
+    // Scoring
+    if (b.x < 0) { state.rScore++; rScoreEl.textContent = state.rScore; blip(200, 0.2); say(`Out left. Score ${state.lScore} to ${state.rScore}.`); endRound(false); }
+    if (b.x > 1) { state.lScore++; lScoreEl.textContent = state.lScore; blip(880, 0.2); say(`Point! Score ${state.lScore} to ${state.rScore}.`); endRound(true); }
+
+    // Optional tick when on player's half
+    if (trainingChk.checked && b.x < 0.5) maybeTick();
+  }
+
+  let lastTick = 0;
+  function maybeTick(){
+    const now = performance.now();
+    if (now - lastTick > 450) { lastTick = now; tick(); }
+  }
+
+  function endRound(playerWon) {
+    state.serving = true;
+    if (state.lScore >= state.targetScore || state.rScore >= state.targetScore) {
+      state.running = false;
+      say(`${state.lScore >= state.targetScore ? 'You win' : 'AI wins'} ${state.lScore} to ${state.rScore}. Press Start to play again.`);
+      ballGain.gain.setTargetAtTime(0.0, ctx.currentTime, 0.1);
+    } else {
+      resetBall(!playerWon);
+    }
+  }
+
+  function serve() {
+    if (!state.running) return;
+    if (state.serving) { state.serving = false; say('Serve.'); }
+  }
+
+  function startGame(){
+    if (ctx.state === 'suspended') ctx.resume();
+    state.running = true; state.lScore = 0; state.rScore = 0; lScoreEl.textContent = '0'; rScoreEl.textContent = '0';
+    say('New game. First to seven. Use arrow keys or W S.');
+    ballGain.gain.setTargetAtTime(0.18, ctx.currentTime, 0.2);
+    resetBall(Math.random() < 0.5);
+  }
+  function stopGame(){
+    state.running = false; state.serving = false; ballGain.gain.setTargetAtTime(0.0, ctx.currentTime, 0.1);
+    say('Stopped.');
+  }
+  function togglePause(){
+    if (!state.running) return;
+    state.serving = !state.serving;
+    say(state.serving ? 'Paused.' : 'Resumed.');
+  }
+
+  // ----- Resize handling for visuals -----
+  const ro = new ResizeObserver(updateVisuals);
+  ro.observe(view);
+
+  // ----- Inputs -----
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowUp') keyState.up = true;
+    if (e.key === 'ArrowDown') keyState.down = true;
+    if (e.key === 'w' || e.key === 'W') keyState.w = true;
+    if (e.key === 's' || e.key === 'S') keyState.s = true;
+    if (e.key === ' ') { e.preventDefault(); togglePause(); }
+    if (e.key === 'Enter') { if (!state.running) startGame(); else serve(); }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.key === 'ArrowUp') keyState.up = false;
+    if (e.key === 'ArrowDown') keyState.down = false;
+    if (e.key === 'w' || e.key === 'W') keyState.w = false;
+    if (e.key === 's' || e.key === 'S') keyState.s = false;
+  });
+
+  // Buttons
+  startBtn.addEventListener('click', startGame);
+  serveBtn.addEventListener('click', serve);
+  pauseBtn.addEventListener('click', togglePause);
+  stopBtn.addEventListener('click', stopGame);
+
+  difficultySel.addEventListener('change', () => { state.ai = difficultySel.value; say(`AI ${state.ai}`); });
+  volRange.addEventListener('input', () => { masterGain.gain.value = parseFloat(volRange.value); volLabel.textContent = Math.round(volRange.value * 100) + '%'; });
+
+  // ----- Main loop -----
+  function loop(ts){
+    const t = ts * 0.001; // seconds
+    const dt = state.lastTime ? Math.min(0.05, t - state.lastTime) : 0.016;
+    state.lastTime = t;
+    movePlayer(dt);
+    aiFollow(dt);
+    step(dt);
+    updateAudio();
+    updateVisuals();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // Initial SR message
+  say('Ready. Press Enter to start.');
+})();
+</script>
+</body>
+</html>
